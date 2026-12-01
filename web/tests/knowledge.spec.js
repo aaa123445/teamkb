@@ -108,9 +108,23 @@ test("分类浏览、草稿提交、审核与版本入口", async ({ page }) => 
   await page.locator("#knowledge-content").fill(doc.content);
   await page.getByRole("button", { name: "保存草稿", exact: true }).click();
   await expect(page.locator(".success-banner")).toContainText("草稿已保存");
+  await expect(page.locator(".contribute-form [role=alert]")).toHaveCount(0);
+  await page
+    .locator(".success-banner")
+    .getByRole("link", { name: "查看 →" })
+    .click();
+  await page.locator(".kb-contribution").click();
+  await page.getByRole("link", { name: "继续编辑" }).click();
+  await expect(page).toHaveURL(/edit=con-test/);
   await page.getByRole("button", { name: "提交审核", exact: true }).click();
   await expect(page.locator(".success-banner")).toContainText("已提交审核");
-  await page.goto("/#/contributions");
+  await expect(page.locator(".contribute-form [role=alert]")).toHaveCount(0);
+  await expect(page.locator(".save-status")).toHaveText("已保存");
+  await page
+    .locator(".success-banner")
+    .getByRole("link", { name: "查看 →" })
+    .click();
+  await expect(page.locator(".kb-contribution")).toContainText("待审核");
   await page.locator(".kb-contribution").click();
   await expect(page.locator(".kb-review-detail")).toContainText(
     "使用事务作用域",

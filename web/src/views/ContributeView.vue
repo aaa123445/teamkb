@@ -2,6 +2,7 @@
 import AppSelect from "../components/ui/AppSelect.vue";
 import {
   reactive,
+  inject,
   onActivated,
   onDeactivated,
   ref,
@@ -11,6 +12,7 @@ import {
   nextTick,
 } from "vue";
 import { useRoute, onBeforeRouteLeave } from "vue-router";
+import { workspaceTabsKey } from "../composables/workspaceTabs";
 import { api, post } from "../services/api";
 import { notify } from "../composables/workspace";
 import MarkdownEditor from "../components/workspace/MarkdownEditor.vue";
@@ -26,6 +28,7 @@ import {
 import { confirmAction } from "../composables/confirmation";
 import CategorySuggestion from "../components/CategorySuggestion.vue";
 const route = useRoute(),
+  workspaceTabs = inject(workspaceTabsKey),
   categories = ref([]),
   busy = ref(false),
   initializing = ref(true),
