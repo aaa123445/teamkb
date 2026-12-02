@@ -13,6 +13,68 @@
   gap: 4px;
   flex-shrink: 0;
 }
+.contribution-taskbar,
+.contribution-batch-actions,
+.contribution-detail-actions,
+.contribution-select-page {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.contribution-taskbar {
+  flex: none;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.contribution-taskbar .button {
+  min-height: 32px;
+  padding: 4px 10px;
+}
+.contribution-taskbar .contribution-review-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+.contribution-select-page {
+  cursor: pointer;
+}
+.contributions-page input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+.contribution-option {
+  position: relative;
+}
+.contributions-page .contribution-option.has-checkbox .kb-contribution {
+  padding-inline-start: 39px;
+}
+.contribution-item-checkbox {
+  position: absolute;
+  inset-inline-start: 12px;
+  top: 16px;
+  cursor: pointer;
+}
+.contributions-page .contribution-batch-result {
+  flex: none;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.contribution-batch-result p {
+  margin: 0;
+}
+.contribution-batch-result summary {
+  cursor: pointer;
+}
+.contribution-batch-result ul {
+  max-height: min(140px, 20vh);
+  margin-block: 4px 0;
+  padding-inline-start: 22px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .contributions-page .contributions-layout {
   flex: 1;
   min-height: 0;
@@ -77,6 +139,9 @@
   margin-bottom: 12px;
 }
 @media (max-width: 700px) {
+  .contributions-page.has-detail .contribution-batch-actions {
+    display: none;
+  }
   .contributions-page .contributions-layout {
     grid-template-columns: minmax(0, 1fr);
   }

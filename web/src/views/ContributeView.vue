@@ -9,7 +9,7 @@ import {
   computed,
   onMounted,
   onBeforeUnmount,
-  nextTick,
+  useId,
 } from "vue";
 import { useRoute, onBeforeRouteLeave } from "vue-router";
 import { workspaceTabsKey } from "../composables/workspaceTabs";
@@ -21,8 +21,6 @@ import {
   Files,
   Check,
   Circle,
-  ArrowRight,
-  ShieldCheck,
   LoaderCircle,
 } from "lucide-vue-next";
 import { confirmAction } from "../composables/confirmation";
@@ -55,6 +53,14 @@ const form = reactive({
 });
 const clean = ref(JSON.stringify(form));
 const dirty = computed(() => JSON.stringify(form) !== clean.value);
+const formId = useId();
+const cannotSave = computed(
+  () =>
+    busy.value ||
+    initializing.value ||
+    blocked.value ||
+    ["pending", "published", "rejected"].includes(saved.value?.status),
+);
 const checks = computed(() => [
   { name: "清晰的知识标题", done: form.title.trim().length > 0 },
   { name: "完整的解决过程", done: form.content.trim().length >= 80 },
@@ -67,13 +73,7 @@ const checks = computed(() => [
 function keydown(e) {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
     e.preventDefault();
-    if (
-      !busy.value &&
-      !initializing.value &&
-      !blocked.value &&
-      !["pending", "published", "rejected"].includes(saved.value?.status)
-    )
-      save(false);
+    save(false);
   }
 }
 function beforeUnload(e) {
@@ -145,7 +145,7 @@ onMounted(async () => {
   }
 });
 async function save(submit) {
-  if (initializing.value || blocked.value || busy.value) return;
+  if (cannotSave.value) return;
   if (!form.title.trim() || form.content.trim().length < 20) {
     error.value = "请填写知识标题，正文至少需要 20 个字符。";
     return;
@@ -195,6 +195,38 @@ async function template() {
 </script>
 <template>
   <section>
+    <div
+      class="contribute-editor-toolbar"
+      role="group"
+      aria-label="贡献编辑工具栏"
+    >
+      <p v-if="initializing" class="hint" role="status">正在载入完整内容…</p>
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      <div class="contribute-editor-actions">
+        <button
+          class="button"
+          type="button"
+          :disabled="cannotSave"
+          @click="save(false)"
+        >
+          保存草稿
+        </button>
+        <button
+          class="button primary"
+          type="submit"
+          :form="formId"
+          :disabled="cannotSave"
+        >
+          <LoaderCircle
+            v-if="busy"
+            class="spin"
+            :size="14"
+            aria-hidden="true"
+          />
+          {{ busy ? "保存中…" : "提交审核" }}
+        </button>
+      </div>
+    </div>
     <div v-if="saved" class="success-banner" role="status">
       {{
         saved.status === "draft"
@@ -214,6 +246,7 @@ async function template() {
     </div>
     <div class="contribute-layout">
       <form
+        :id="formId"
         class="panel contribute-form studio-editor-form"
         @submit.prevent="save(true)"
       >
@@ -329,36 +362,6 @@ async function template() {
             @click="form.base_version = latestTargetVersion"
           >
             已核对并合并最新版本
-          </button>
-        </div>
-        <p v-if="initializing" class="hint" role="status">正在载入完整内容…</p>
-        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-        <div class="form-submit editor-submit">
-          <span class="editor-save-note"
-            ><ShieldCheck :size="14" />审核通过后，团队成员可检索</span
-          >
-          <button
-            class="button"
-            type="button"
-            :disabled="
-              busy ||
-              initializing ||
-              blocked ||
-              ['pending', 'published', 'rejected'].includes(saved?.status)
-            "
-            @click="save(false)"
-          >
-            <LoaderCircle v-if="busy" class="spin" :size="13" />保存草稿</button
-          ><button
-            class="button primary"
-            :disabled="
-              busy ||
-              initializing ||
-              blocked ||
-              ['pending', 'published', 'rejected'].includes(saved?.status)
-            "
-          >
-            {{ busy ? "保存中…" : "提交审核" }}
           </button>
         </div>
       </form>

@@ -123,6 +123,21 @@ test("编辑工具栏、草稿快捷键与离开确认可用", async ({ page, is
   );
   await page.keyboard.press("Control+s");
   await expect(page.locator(".success-banner")).toContainText("草稿已保存");
+  await expect(
+    page.locator(".contribute-editor-toolbar").getByRole("button", {
+      name: "保存草稿",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    const scroll = document.querySelector(".workspace-scroll");
+    scroll.scrollTop = 300;
+  });
+  await expect(
+    page.locator(".contribute-editor-toolbar").getByRole("button", {
+      name: "提交审核",
+    }),
+  ).toBeInViewport();
   await page
     .locator("#knowledge-content")
     .fill(

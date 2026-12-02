@@ -824,26 +824,28 @@
   accent-color: var(--primary);
   vertical-align: middle;
 }
-.workspace .editor-submit {
+.contribute-editor-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.contribute-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+.contribute-editor-toolbar p {
   margin: 0;
-  padding: 19px 25px;
-  background: var(--night-surface, #fcfcfe);
-  border-top: 1px solid var(--night-border, #eaecf0);
-}
-.editor-save-note {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--night-muted, #98a2b3);
-  font-size: 9px;
-  margin-right: auto;
-}
-.workspace .editor-submit .button {
-  font-size: 11px;
 }
 .workspace .contribute-tips {
   padding: 23px 0 0;
@@ -1036,11 +1038,6 @@
 .workspace .contribution-detail h2 {
   font-size: 18px;
   line-height: 1.8;
-}
-.workspace .contribution-detail form {
-  margin-top: 25px;
-  padding-top: 23px;
-  border-top: 1px solid var(--night-border, #eaecf0);
 }
 .workspace .contribution-detail .kb-history-title {
   font-size: 12px;
@@ -1273,17 +1270,6 @@
   .markdown-editor-body.is-split .editor-preview {
     border-left: 0;
     border-top: 1px solid var(--night-border, #eaecf0);
-  }
-  .workspace .editor-submit {
-    padding: 17px 18px;
-    position: sticky;
-    bottom: 0;
-    z-index: 2;
-    background: color-mix(in srgb, var(--card) 94%, transparent);
-    backdrop-filter: blur(10px);
-  }
-  .workspace .editor-submit .button {
-    flex: 1;
   }
   .contribution-toolbar {
     gap: 10px;

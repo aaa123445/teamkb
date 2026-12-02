@@ -9,7 +9,15 @@ import {
 import { api, post } from "../services/api";
 import { useResource } from "../composables/useResource";
 import { notify, refreshStats, authVersion } from "../composables/workspace";
-import { Files, Inbox, Plus, RefreshCw, LoaderCircle } from "lucide-vue-next";
+import { confirmAction } from "../composables/confirmation";
+import {
+  ArrowLeft,
+  Files,
+  Inbox,
+  Plus,
+  RefreshCw,
+  LoaderCircle,
+} from "lucide-vue-next";
 import { plainText, relativeDate } from "../utils/format";
 import MarkdownContent from "../components/MarkdownContent.vue";
 import AsyncState from "../components/AsyncState.vue";
@@ -31,6 +39,14 @@ const detailTab = (id) =>
   );
 const current = computed(() => details.get(activeId.value));
 const selected = computed(() => current.value?.item);
+const checkedIds = ref(new Set());
+const reviewBusy = ref(false);
+const batchPublishing = ref(false);
+const batchResult = ref(null);
+const noteOpen = ref(false);
+const canReviewSelected = computed(
+  () => review.value && selected.value?.status === "pending",
+);
 const note = computed({
   get: () => current.value?.note ?? "",
   set: (value) => {
@@ -58,6 +74,33 @@ const { data, loading, error, reload } = useResource(
     ),
   [review, status, page],
 );
+const pendingItems = computed(
+  () => data.value?.items?.filter((item) => item.status === "pending") ?? [],
+);
+const checkedItems = computed(() =>
+  pendingItems.value.filter(({ id }) => checkedIds.value.has(id)),
+);
+const allChecked = computed(
+  () =>
+    pendingItems.value.length > 0 &&
+    checkedItems.value.length === pendingItems.value.length,
+);
+
+function toggleChecked(id, checked) {
+  if (checked) checkedIds.value.add(id);
+  else checkedIds.value.delete(id);
+}
+
+function togglePage(checked) {
+  checkedIds.value = new Set(
+    checked ? pendingItems.value.map(({ id }) => id) : [],
+  );
+}
+
+function closeDetail() {
+  router.push({ path: route.path });
+}
+
 function newDetail() {
   return shallowReactive({
     item: null,
@@ -65,7 +108,6 @@ function newDetail() {
     scrollTop: 0,
     loading: false,
     error: "",
-    busy: false,
   });
 }
 async function loadDetail(id) {
@@ -107,25 +149,27 @@ watch(workspaceTabs.cacheNames, () => {
 });
 watch(workspaceTabs.contributionUpdate, (update) => {
   if (!update) return;
-  const { id, reviewedIn } = update;
+  const { id, ids = [id], reviewedIn } = update;
   if (reviewedIn === route.path) return;
-  const entry = details.get(id);
-  if (entry) {
-    details.delete(id);
-    if (id === activeId.value) loadDetail(id);
-  }
+  for (const updatedId of ids) details.delete(updatedId);
+  if (ids.includes(activeId.value)) loadDetail(activeId.value);
   reload();
 });
 watch(authVersion, () => {
   details.clear();
+  checkedIds.value.clear();
+  batchResult.value = null;
   if (activeId.value) loadDetail(activeId.value);
 });
 watch([status, page], () => {
   listScrollTop = 0;
+  checkedIds.value.clear();
+  batchResult.value = null;
 });
 watch(
   activeId,
   async (id, previous) => {
+    noteOpen.value = false;
     const previousEntry = details.get(previous);
     if (previousEntry && detailRoot.value)
       previousEntry.scrollTop = detailRoot.value.scrollTop;
@@ -144,41 +188,99 @@ watch(
   { immediate: true },
 );
 
+function reviewContribution(id, action, note = "") {
+  return post("/contributions/" + encodeURIComponent(id) + "/review", {
+    action,
+    note,
+  });
+}
+
+async function refreshAfterReview(ids) {
+  if (ids.length) {
+    workspaceTabs.contributionUpdate.value = { ids, reviewedIn: route.path };
+    refreshStats().catch(() => {});
+  }
+  await reload();
+  if (data.value && !data.value.items?.length && page.value > 1) {
+    page.value = Math.max(1, Math.ceil(data.value.total / 20));
+  }
+}
+
 async function decide(action) {
   const entry = current.value;
-  if (!entry?.item || entry.busy) return;
+  if (!canReviewSelected.value || reviewBusy.value) return;
   if (action !== "publish" && !entry.note.trim()) {
     notify("请填写审核意见，让贡献者知道需要如何改进。", "error");
+    noteOpen.value = true;
+    await nextTick();
     noteInput.value?.focus();
     return;
   }
-  entry.busy = true;
+  const auth = authVersion.value;
+  reviewBusy.value = true;
   try {
-    entry.item = await post(
-      "/contributions/" + encodeURIComponent(entry.item.id) + "/review",
-      { action, note: entry.note },
-    );
-    workspaceTabs.contributionUpdate.value = {
-      id: entry.item.id,
-      reviewedIn: route.path,
-    };
+    const item = await reviewContribution(entry.item.id, action, entry.note);
+    if (auth !== authVersion.value) return;
+    entry.item = item;
+    checkedIds.value.delete(item.id);
+    noteOpen.value = false;
     notify("审核操作已保存");
-    refreshStats().catch(() => {});
-    await reload();
+    await refreshAfterReview([item.id]);
   } catch (e) {
-    notify(e.message, "error");
+    if (auth === authVersion.value) notify(e.message, "error");
   } finally {
-    entry.busy = false;
+    reviewBusy.value = false;
+  }
+}
+
+async function publishBatch() {
+  if (reviewBusy.value || loading.value || !checkedItems.value.length) return;
+  const items = checkedItems.value;
+  const auth = authVersion.value;
+  reviewBusy.value = true;
+  try {
+    const confirmed = await confirmAction({
+      title: "批量审核并发布？",
+      message: `将发布已选的 ${items.length} 条待审核贡献。`,
+      confirmLabel: "确认发布",
+    });
+    if (!confirmed || auth !== authVersion.value) return;
+
+    const succeeded = [];
+    const failed = [];
+    batchPublishing.value = true;
+    batchResult.value = null;
+    for (const item of items) {
+      if (auth !== authVersion.value) return;
+      try {
+        const updated = await reviewContribution(item.id, "publish");
+        if (auth !== authVersion.value) return;
+        const entry = details.get(item.id);
+        if (entry) entry.item = updated;
+        checkedIds.value.delete(item.id);
+        succeeded.push(item.id);
+      } catch (e) {
+        if (auth !== authVersion.value) return;
+        failed.push({ id: item.id, title: item.title, message: e.message });
+      }
+    }
+    await refreshAfterReview(succeeded);
+    if (auth === authVersion.value)
+      batchResult.value = { published: succeeded.length, failed };
+  } finally {
+    batchPublishing.value = false;
+    reviewBusy.value = false;
   }
 }
 </script>
 <template>
-  <section class="contributions-page">
+  <section class="contributions-page" :class="{ 'has-detail': activeId }">
     <div class="contribution-toolbar">
       <div class="contribution-tabs" aria-label="贡献状态筛选">
         <button
           :class="{ active: status === '' }"
           :aria-pressed="status === ''"
+          :disabled="reviewBusy"
           @click="
             status = '';
             page = 1;
@@ -190,6 +292,7 @@ async function decide(action) {
           :key="value"
           :class="{ active: status === value }"
           :aria-pressed="status === value"
+          :disabled="reviewBusy"
           @click="
             status = value;
             page = 1;
@@ -205,7 +308,7 @@ async function decide(action) {
           class="icon-button"
           aria-label="刷新"
           title="刷新"
-          :disabled="loading"
+          :disabled="loading || reviewBusy"
           @click="reload"
         >
           <RefreshCw :size="17" :class="{ spin: loading }" aria-hidden="true" />
@@ -219,6 +322,135 @@ async function decide(action) {
           <Plus :size="19" aria-hidden="true" />
         </RouterLink>
       </div>
+    </div>
+    <div
+      v-if="activeId || (review && (pendingItems.length || reviewBusy))"
+      class="contribution-taskbar"
+    >
+      <div
+        v-if="review && (pendingItems.length || reviewBusy)"
+        class="contribution-batch-actions"
+        role="group"
+        aria-label="批量审核工具栏"
+      >
+        <label class="contribution-select-page">
+          <input
+            type="checkbox"
+            :checked="allChecked"
+            :indeterminate.prop="checkedItems.length > 0 && !allChecked"
+            :disabled="loading || reviewBusy"
+            @change="togglePage($event.target.checked)"
+          />
+          全选本页待审核
+        </label>
+        <span class="hint">已选 {{ checkedItems.length }} 条</span>
+        <button
+          type="button"
+          class="button primary"
+          :disabled="loading || reviewBusy || !checkedItems.length"
+          @click="publishBatch"
+        >
+          <LoaderCircle
+            v-if="batchPublishing"
+            class="spin"
+            :size="14"
+            aria-hidden="true"
+          />
+          {{ batchPublishing ? "批量发布中…" : "批量审核并发布" }}
+        </button>
+      </div>
+      <div
+        v-if="activeId"
+        class="contribution-detail-actions"
+        role="group"
+        aria-label="贡献详情工具栏"
+      >
+        <button
+          type="button"
+          class="icon-button"
+          aria-label="返回列表"
+          title="返回列表"
+          @click="closeDetail"
+        >
+          <ArrowLeft :size="17" aria-hidden="true" />
+        </button>
+        <RouterLink
+          v-if="
+            !review && ['draft', 'changes_requested'].includes(selected?.status)
+          "
+          :to="{ path: '/contribute', query: { edit: selected.id } }"
+          class="button primary"
+          >继续编辑</RouterLink
+        >
+        <RouterLink
+          v-if="selected?.published_doc_id"
+          :to="{ name: 'document', params: { id: selected.published_doc_id } }"
+          class="button"
+          >阅读已发布知识 →</RouterLink
+        >
+        <template v-if="canReviewSelected">
+          <button
+            type="button"
+            class="button"
+            :aria-expanded="noteOpen"
+            @click="noteOpen = !noteOpen"
+          >
+            审核意见
+          </button>
+          <button
+            type="button"
+            class="button"
+            :disabled="reviewBusy"
+            @click="decide('changes_requested')"
+          >
+            退回修改
+          </button>
+          <button
+            type="button"
+            class="button danger"
+            :disabled="reviewBusy"
+            @click="decide('reject')"
+          >
+            拒绝
+          </button>
+          <button
+            type="button"
+            class="button primary"
+            :disabled="reviewBusy"
+            @click="decide('publish')"
+          >
+            审核并发布
+          </button>
+        </template>
+      </div>
+      <label
+        v-if="canReviewSelected && noteOpen"
+        class="contribution-review-note field"
+      >
+        审核意见
+        <textarea
+          ref="noteInput"
+          v-model="note"
+          rows="2"
+          maxlength="4000"
+          :disabled="reviewBusy"
+          placeholder="说明发布理由或需要补充的内容"
+        />
+      </label>
+    </div>
+    <div v-if="batchResult" class="panel contribution-batch-result">
+      <p role="status">
+        已发布 {{ batchResult.published }} 条，{{ batchResult.failed.length }}
+        条未确认发布
+      </p>
+      <details v-if="batchResult.failed.length">
+        <summary>查看未确认原因</summary>
+        <ul>
+          <li v-for="item in batchResult.failed" :key="item.id">
+            <strong>{{ item.title }}</strong> · {{ item.message }}
+          </li>
+        </ul>
+      </details>
     </div>
     <AsyncState :loading="loading" :error="error" @retry="reload"
       ><div
@@ -236,26 +468,42 @@ async function decide(action) {
             aria-label="贡献列表"
             tabindex="0"
           >
-            <button
+            <div
               v-for="item in data?.items"
               :key="item.id"
-              class="panel kb-contribution"
-              :class="{ active: activeId === item.id }"
-              :aria-current="activeId === item.id ? 'true' : undefined"
-              @click="open(item)"
+              class="contribution-option"
+              :class="{ 'has-checkbox': review && item.status === 'pending' }"
             >
-              <span class="badge status-badge" :data-status="item.status">{{
-                labels[item.status]
-              }}</span>
-              <h3>{{ item.title }}</h3>
-              <p v-if="item.summary" class="contribution-summary">
-                {{ plainText(item.summary) }}
-              </p>
-              <small
-                >{{ item.source === "agent" ? "Agent 自动沉淀" : "成员贡献" }} ·
-                {{ relativeDate(item.updated_at) }}</small
+              <input
+                v-if="review && item.status === 'pending'"
+                type="checkbox"
+                class="contribution-item-checkbox"
+                :aria-label="'选择 ' + item.title"
+                :checked="checkedIds.has(item.id)"
+                :disabled="reviewBusy"
+                @change="toggleChecked(item.id, $event.target.checked)"
+              />
+              <button
+                class="panel kb-contribution"
+                :class="{ active: activeId === item.id }"
+                :aria-current="activeId === item.id ? 'true' : undefined"
+                @click="open(item)"
               >
-            </button>
+                <span class="badge status-badge" :data-status="item.status">{{
+                  labels[item.status]
+                }}</span>
+                <h3>{{ item.title }}</h3>
+                <p v-if="item.summary" class="contribution-summary">
+                  {{ plainText(item.summary) }}
+                </p>
+                <small
+                  >{{
+                    item.source === "agent" ? "Agent 自动沉淀" : "成员贡献"
+                  }}
+                  · {{ relativeDate(item.updated_at) }}</small
+                >
+              </button>
+            </div>
             <div v-if="!data?.total" class="contribution-empty">
               <Inbox :size="29" />
               <h3>
@@ -282,14 +530,18 @@ async function decide(action) {
             class="kb-pagination"
             aria-label="贡献分页"
           >
-            <button class="button" :disabled="page <= 1" @click="page--">
+            <button
+              class="button"
+              :disabled="reviewBusy || page <= 1"
+              @click="page--"
+            >
               上一页</button
             ><span
               >{{ page }} /
               {{ Math.max(1, Math.ceil((data?.total || 0) / 20)) }}</span
             ><button
               class="button"
-              :disabled="page * 20 >= (data?.total || 0)"
+              :disabled="reviewBusy || page * 20 >= (data?.total || 0)"
               @click="page++"
             >
               下一页
@@ -377,56 +629,6 @@ async function decide(action) {
               <strong>审核意见</strong>
               <p>{{ selected.review_note }}</p>
             </div>
-            <RouterLink
-              v-if="
-                !review &&
-                ['draft', 'changes_requested'].includes(selected.status)
-              "
-              :to="{ path: '/contribute', query: { edit: selected.id } }"
-              class="button primary"
-              >继续编辑</RouterLink
-            ><RouterLink
-              v-if="selected.published_doc_id"
-              :to="{
-                name: 'document',
-                params: { id: selected.published_doc_id },
-              }"
-              class="button"
-              >阅读已发布知识 →</RouterLink
-            >
-            <form
-              v-if="review && selected.status === 'pending'"
-              @submit.prevent="decide('publish')"
-            >
-              <label class="field"
-                >审核意见<textarea
-                  ref="noteInput"
-                  v-model="note"
-                  rows="3"
-                  maxlength="4000"
-                  placeholder="说明发布理由或需要补充的内容"
-                />
-              </label>
-              <div class="kb-actions">
-                <button class="button primary" :disabled="current?.busy">
-                  审核并发布</button
-                ><button
-                  class="button"
-                  type="button"
-                  :disabled="current?.busy"
-                  @click="decide('changes_requested')"
-                >
-                  退回修改</button
-                ><button
-                  class="button danger"
-                  type="button"
-                  :disabled="current?.busy"
-                  @click="decide('reject')"
-                >
-                  拒绝
-                </button>
-              </div>
-            </form>
             <h3 class="kb-history-title">操作记录</h3>
             <p v-for="event in selected.events" :key="event.id" class="hint">
               {{ new Date(event.created_at * 1000).toLocaleString() }} ·

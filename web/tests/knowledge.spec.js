@@ -108,7 +108,9 @@ test("分类浏览、草稿提交、审核与版本入口", async ({ page }) => 
   await page.locator("#knowledge-content").fill(doc.content);
   await page.getByRole("button", { name: "保存草稿", exact: true }).click();
   await expect(page.locator(".success-banner")).toContainText("草稿已保存");
-  await expect(page.locator(".contribute-form [role=alert]")).toHaveCount(0);
+  await expect(
+    page.locator(".contribute-editor-toolbar [role=alert]"),
+  ).toHaveCount(0);
   await page
     .locator(".success-banner")
     .getByRole("link", { name: "查看 →" })
@@ -118,7 +120,9 @@ test("分类浏览、草稿提交、审核与版本入口", async ({ page }) => 
   await expect(page).toHaveURL(/edit=con-test/);
   await page.getByRole("button", { name: "提交审核", exact: true }).click();
   await expect(page.locator(".success-banner")).toContainText("已提交审核");
-  await expect(page.locator(".contribute-form [role=alert]")).toHaveCount(0);
+  await expect(
+    page.locator(".contribute-editor-toolbar [role=alert]"),
+  ).toHaveCount(0);
   await expect(page.locator(".save-status")).toHaveText("已保存");
   await page
     .locator(".success-banner")
@@ -131,8 +135,9 @@ test("分类浏览、草稿提交、审核与版本入口", async ({ page }) => 
   );
   await page.goto("/#/review");
   await page.locator(".kb-contribution").click();
+  await page.getByRole("button", { name: "审核意见" }).click();
   await page.getByLabel("审核意见").fill("已核实验证结果");
-  await page.getByRole("button", { name: "审核并发布" }).click();
+  await page.getByRole("button", { name: "审核并发布", exact: true }).click();
   await expect(page.locator(".kb-review-detail")).toContainText("已发布");
   await page.goto("/#/library");
   await page
@@ -150,6 +155,115 @@ test("分类浏览、草稿提交、审核与版本入口", async ({ page }) => 
     ),
   ).toBe(true);
   expect(errors).toEqual([]);
+});
+
+test("批量发布逐条处理、保留失败项并提供顶部审核操作", async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize({ width: isMobile ? 390 : 952, height: 720 });
+  await page.addInitScript(() =>
+    localStorage.setItem("v8wb_key", "test-admin"),
+  );
+  const contributions = ["a", "b"].map((id) => ({
+    id: `con-${id}`,
+    title: `待审核知识 ${id.toUpperCase()}`,
+    content: "已经验证的解决方案正文。\n\n".repeat(40),
+    status: "pending",
+    source: "manual",
+    updated_at: 1700000000,
+    similar: [],
+    payload: {},
+    events: [],
+    quality: { eligible: true },
+  }));
+  const published = new Set();
+  const attempts = new Map();
+  await page.route("**/api/v1/**", async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace("/api/v1", "");
+    if (path === "/auth/me")
+      return route.fulfill({ status: 401, json: { message: "登录" } });
+    if (path === "/stats")
+      return route.fulfill({ json: { documents: 0, by_domain: {} } });
+    if (path === "/contributions" && route.request().method() === "GET") {
+      const items = contributions.filter((item) => !published.has(item.id));
+      return route.fulfill({ json: { items, total: items.length } });
+    }
+    const action = path.match(/^\/contributions\/(con-[ab])\/review$/);
+    if (action) {
+      const id = action[1];
+      attempts.set(id, (attempts.get(id) ?? 0) + 1);
+      if (id === "con-b" && attempts.get(id) === 1)
+        return route.fulfill({
+          status: 409,
+          json: { message: "目标文档已变更，请重新提交更新建议" },
+        });
+      const item = contributions.find((entry) => entry.id === id);
+      published.add(id);
+      return route.fulfill({
+        json: { ...item, status: "published", published_doc_id: `kb:${id}` },
+      });
+    }
+    const item = contributions.find(
+      ({ id }) => path === "/contributions/" + id,
+    );
+    return route.fulfill({ json: item ?? {} });
+  });
+
+  await page.goto("/#/review");
+  await expect(
+    page.getByRole("checkbox", { name: "全选本页待审核" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /待审核知识 A/ }).click();
+  const detail = page.getByRole("article", { name: "贡献详情" });
+  const actions = page.getByRole("group", { name: "贡献详情工具栏" });
+  await expect(
+    detail.getByRole("heading", { name: "待审核知识 A" }),
+  ).toBeVisible();
+  await detail.evaluate((element) => {
+    element.scrollTop = 500;
+  });
+  expect(await detail.evaluate((element) => element.scrollTop)).toBeGreaterThan(
+    0,
+  );
+  await expect(
+    actions.getByRole("button", { name: "审核并发布" }),
+  ).toBeInViewport();
+  await actions.getByRole("button", { name: "返回列表" }).click();
+  await page.getByRole("checkbox", { name: "选择 待审核知识 A" }).check();
+  await expect(
+    page.getByRole("checkbox", { name: "全选本页待审核" }),
+  ).toHaveJSProperty("indeterminate", true);
+  await page.getByRole("checkbox", { name: "全选本页待审核" }).check();
+  await expect(page.locator(".contribution-batch-actions")).toContainText(
+    "已选 2 条",
+  );
+  await page.getByRole("button", { name: "批量审核并发布" }).click();
+  const confirmation = page.getByRole("dialog", { name: "批量审核并发布？" });
+  await confirmation.getByRole("button", { name: "取消" }).click();
+  expect(attempts.size).toBe(0);
+  await page.getByRole("button", { name: "批量审核并发布" }).click();
+  await confirmation.getByRole("button", { name: "确认发布" }).click();
+  const result = page.locator(".contribution-batch-result");
+  await expect(result.getByRole("status")).toContainText(
+    "已发布 1 条，1 条未确认发布",
+  );
+  await page.getByText("查看未确认原因").click();
+  await expect(result).toContainText("目标文档已变更");
+  await expect(
+    page.getByRole("checkbox", { name: "选择 待审核知识 B" }),
+  ).toBeChecked();
+  await expect(page.locator(".contribution-batch-actions")).toContainText(
+    "已选 1 条",
+  );
+  await page.getByRole("button", { name: "批量审核并发布" }).click();
+  await confirmation.getByRole("button", { name: "确认发布" }).click();
+  await expect(result.getByRole("status")).toContainText(
+    "已发布 1 条，0 条未确认发布",
+  );
+  expect(attempts.get("con-a")).toBe(1);
+  expect(attempts.get("con-b")).toBe(2);
 });
 
 test("长贡献列表与详情在各自区域滚动", async ({ page, isMobile }) => {
